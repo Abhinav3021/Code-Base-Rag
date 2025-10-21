@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+GitPython
+pydantic
+python-dotenv
+pinecone
+pinecone-client
+sentence-transformers
+langchain
+langchain-text-splitters
