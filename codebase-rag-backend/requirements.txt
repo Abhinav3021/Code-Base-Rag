@@ -8,3 +8,6 @@ pinecone-client
 sentence-transformers
 langchain
 langchain-text-splitters
+groq
+langchain-groq
+fastapi-cors
