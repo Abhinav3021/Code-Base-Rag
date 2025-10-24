@@ -1,134 +1,157 @@
 import os
 from dotenv import load_dotenv
-from pinecone import Pinecone
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers.string import StrOutputParser
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough
+from typing import Dict, List, Any
 
-
-# Import the embedding model from vector_processor
-# This is crucial so we use the *exact same model* for querying as we did for embedding
-from .vector_processor import model, PINECONE_INDEX_NAME
-
-# --- Load Environment Variables ---
-load_dotenv()
-
-# --- Initialize Clients ---
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
-
-if not GROQ_API_KEY:
-    raise ValueError("Groq API key must be set in the .env file.")
-if not PINECONE_API_KEY:
-    raise ValueError("Pinecone API key must be set in the .env file.")
-
-# Initialize Pinecone
-pc = Pinecone(api_key=PINECONE_API_KEY)
-index = pc.Index(PINECONE_INDEX_NAME)
-
-# Initialize Groq Chat Model
-# We use Llama-3 70b for high-quality, fast responses.
-chat_model = ChatGroq(
-    model="openai/gpt-oss-20b",
-    groq_api_key=GROQ_API_KEY
-)
+# --- Global Variables ---
+llm = None
 
 # --- RAG Prompt Template ---
-# This template instructs the LLM how to behave.
-# It's designed to answer questions about a codebase, using the provided context.
-SYSTEM_PROMPT = """
-You are a senior software engineer and an expert in the codebase.
-You will be given a user's question and a set of relevant code snippets from the repository.
-Your task is to answer the user's question based *only* on the provided code snippets.
+RAG_PROMPT_TEMPLATE = """
+You are an expert software engineer and code assistant.
+A user is asking a question about a codebase.
+Use the following retrieved code snippets (Context) to answer their question.
+If the context doesn't contain the answer, state that you couldn't find the answer in the provided code.
+Do not make up information. Be concise and precise.
 
-Instructions:
-1.  Answer the question accurately and concisely.
-2.  If the provided context contains the answer, synthesize it.
-3.  If the context does *not* contain enough information to answer the question, state that clearly. Do not make up information or code.
-4.  You can include code snippets in your answer if it's helpful. Use markdown formatting for code blocks.
-5.  Be friendly and helpful.
-
-Here is the context (relevant code snippets):
----
+Context:
 {context}
----
+
+Question:
+{question}
+
+Answer:
 """
 
-# --- RAG Chain ---
+# --- RAG Pipeline Initialization ---
 
-def get_retrieved_context(query: str, namespace: str, top_k: int = 5) -> str:
+def init_rag_pipeline():
     """
-    Retrieves the most relevant context from Pinecone.
+    Initializes the Groq LLM.
+    This is called once at startup by main.py's lifespan.
     """
-    print(f"Retrieving context for query: '{query}' in namespace: '{namespace}'")
+    global llm
+    load_dotenv()
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY")
     
-    # 1. Embed the user's query
-    query_embedding = model.encode(query).tolist()
-    
-    # 2. Query Pinecone
-    query_response = index.query(
-        namespace=namespace,
-        vector=query_embedding,
-        top_k=top_k, # Get the top 5 most relevant chunks
-        include_metadata=True
-    )
-    
-    # 3. Format the context for the LLM
-    context_snippets = []
-    if query_response['matches']:
-        for match in query_response['matches']:
-            metadata = match['metadata']
-            snippet = f"--- From file: {metadata['file_path']} ---\n{metadata['text']}\n--- End of file snippet ---"
-            context_snippets.append(snippet)
-    
-    return "\n\n".join(context_snippets)
+    if not GROQ_API_KEY:
+        raise ValueError("GROQ_API_KEY must be set in .env")
 
-def generate_answer_from_context(query: str, context: str) -> str:
-    """
-    Generates an answer using Groq's LLM based on the query and context.
-    """
-    print("Generating answer from context...")
-    
-    # Create the prompt using LangChain templates
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", SYSTEM_PROMPT),
-        ("human", "{query}")
-    ])
-    
-    # Create the RAG "chain"
-    # This chain will:
-    # 1. Take the `query` and `context`
-    # 2. Format them into the prompt
-    # 3. Send the prompt to the Groq model
-    # 4. Parse the output into a simple string
-    rag_chain = prompt | chat_model | StrOutputParser()
-    
-    # Invoke the chain
-    answer = rag_chain.invoke({
-        "context": context,
-        "query": query
-    })
-    
-    return answer
+    try:
+        # Initialize the LLM - try these model names in order
+        llm = ChatGroq(
+            temperature=0,
+            model_name="openai/gpt-oss-20b",  # Updated model name
+            api_key=GROQ_API_KEY
+        )
+        print("✓ Groq LLM (Llama-3) initialized successfully.")
+    except Exception as e:
+        print(f"✗ Failed to initialize Groq LLM: {e}")
+        raise
 
-def query_rag(query: str, namespace: str) -> dict:
+# --- Main Query Function ---
+
+def query_rag_pipeline(query: str, namespace: str, top_k: int = 5) -> Dict[str, Any]:
     """
-    Orchestrates the entire RAG process.
+    Performs the full RAG query.
     """
-    # 1. Retrieval
-    context = get_retrieved_context(query, namespace)
+    from .vector_processor import get_query_embedding, index
     
-    if not context:
-        print("No relevant context found in the vector store.")
-        return {
-            "answer": "I'm sorry, but I couldn't find any relevant code snippets in this repository to answer your question.",
-            "context": []
-        }
+    if llm is None:
+        raise RuntimeError("RAG pipeline not initialized. Call init_rag_pipeline() first.")
+    
+    if index is None:
+        raise RuntimeError("Pinecone index not initialized. Check vector_processor setup.")
+
+    try:
+        # 1. Embed the query
+        print(f"Embedding user query: '{query[:50]}...'")
+        query_embedding = get_query_embedding(query)
         
-    # 2. Generation
-    answer = generate_answer_from_context(query, context)
-    
-    return {
-        "answer": answer,
-        "context_used": context
-    }
+        if not query_embedding:
+            raise ValueError("Failed to generate query embedding")
+
+        # 2. Retrieve context from Pinecone
+        print(f"Querying Pinecone index in namespace '{namespace}'...")
+        query_response = index.query(
+            namespace=namespace,
+            vector=query_embedding,
+            top_k=top_k,
+            include_metadata=True
+        )
+        
+        # 3. Format the context for the prompt
+        context_parts = []
+        sources = []  # This will be List[Dict[str, Any]]
+        seen_files = set()  # Track unique files
+        
+        matches = query_response.get('matches', [])
+        print(f"Found {len(matches)} relevant code chunks.")
+        
+        for match in matches:
+            metadata = match.get('metadata', {})
+            file_path = metadata.get('file_path', 'unknown_file')
+            text_chunk = metadata.get('text_chunk', '')
+            score = match.get('score', 0.0)
+            
+            if text_chunk:
+                context_parts.append(
+                    f"--- Start of {file_path} (relevance: {score:.2f}) ---\n"
+                    f"{text_chunk}\n"
+                    f"--- End of {file_path} ---"
+                )
+                
+                # Add to sources only once per file
+                if file_path not in seen_files:
+                    sources.append({
+                        'file_path': file_path,
+                        'score': float(score)
+                    })
+                    seen_files.add(file_path)
+
+        if not context_parts:
+            print("No relevant context found in Pinecone.")
+            return {
+                "answer": "I couldn't find any relevant code snippets in the indexed repository to answer your question.",
+                "sources": []  # Empty list
+            }
+
+        context = "\n\n".join(context_parts)
+
+        # 4. Generate answer
+        print("Generating answer with Groq LLM...")
+        
+        prompt_template = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
+        
+        chain = (
+            {
+                "context": lambda x: x["context"],
+                "question": lambda x: x["question"]
+            }
+            | prompt_template
+            | llm
+            | StrOutputParser()
+        )
+        
+        answer = chain.invoke({
+            "context": context,
+            "question": query
+        })
+
+        print("✓ Answer generated successfully.")
+        print(f"Returning sources: {sources}")  # DEBUG LINE
+        
+        # IMPORTANT: Return as dict with proper structure
+        return {
+            "answer": str(answer).strip(),
+            "sources": sources  # List[Dict[str, Any]]
+        }
+
+    except Exception as e:
+        print(f"✗ Error in RAG pipeline: {e}")
+        import traceback
+        traceback.print_exc()
+        raise RuntimeError(f"RAG pipeline error: {str(e)}")

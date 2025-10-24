@@ -1,16 +1,15 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
-
-// Import shadcn/ui components we need for layout
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
+import { AuthProvider } from "./context/AuthContext"; // Import AuthProvider
 
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: "Codebase RAG",
-  description: "Explore any codebase using AI-powered RAG.",
+  description: "Chat with any GitHub repository.",
 };
 
 export default function RootLayout({
@@ -27,11 +26,14 @@ export default function RootLayout({
           enableSystem
           disableTransitionOnChange
         >
-          {children}
-          {/* Toaster is for notifications, which we'll use in Phase 5 */}
-          <Toaster />
+          {/* Wrap the entire app in AuthProvider */}
+          <AuthProvider>
+            {children}
+            <Toaster position="top-right" richColors />
+          </AuthProvider>
         </ThemeProvider>
       </body>
     </html>
   );
 }
+

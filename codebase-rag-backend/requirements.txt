@@ -11,3 +11,7 @@ langchain-text-splitters
 groq
 langchain-groq
 fastapi-cors
+#passlib[bcrypt]
+python-jose[cryptography]
+motor>=4.0
+bcrypt==4.3.0
